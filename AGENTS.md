@@ -21,3 +21,14 @@ The script reports every check and exits nonzero if any fail. The separate websi
 - Release Tauri event listeners, including when registration races cleanup or fails partially.
 - Log or surface errors; do not introduce silent catches.
 - Keep changes focused and add regression tests for behavior changed.
+
+## Remote CI Verification Loop
+
+When local `cargo` or `rustc` is unavailable, do not leave Rust changes unverified. With the user's authorization, commit changes on the current working branch (never directly on `main`) and push that branch to origin. Watch the `CI` workflow:
+
+```sh
+gh run list --branch <branch> --limit 1
+gh run watch <run-id> --exit-status
+```
+
+On failure, inspect `gh run view <run-id> --log-failed`, fix the specific formatting, clippy, compiler, or test failure, then push and repeat until CI passes. Never bypass failures using `#[allow(...)]`, `eslint-disable`, or skipped tests. If `gh` is unavailable, ask the user to paste the failing log; if GitHub authentication fails, ask them to reconnect GitHub in Arena and, if needed, provide the log. Do not claim success when the workflow has not run or finished.

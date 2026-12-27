@@ -430,7 +430,11 @@ pub fn profiles_root(app: &AppHandle) -> Result<std::path::PathBuf, ProfileStora
     app.path()
         .app_data_dir()
         .map(|path| path.join(PROFILES_DIR))
-        .map_err(|error| ProfileStorageError(format!("cannot resolve application data directory: {error}")))
+        .map_err(|error| {
+            ProfileStorageError(format!(
+                "cannot resolve application data directory: {error}"
+            ))
+        })
 }
 
 /// Pure path resolution, kept free of the app handle so it can be tested.
@@ -438,7 +442,10 @@ pub fn profile_dir_in(root: &std::path::Path, profile_id: &str) -> std::path::Pa
     root.join(sanitize_profile_id(profile_id))
 }
 
-fn ensure_profile_dir_in(root: &std::path::Path, profile_id: &str) -> Result<std::path::PathBuf, ProfileStorageError> {
+fn ensure_profile_dir_in(
+    root: &std::path::Path,
+    profile_id: &str,
+) -> Result<std::path::PathBuf, ProfileStorageError> {
     let directory = profile_dir_in(root, profile_id);
     std::fs::create_dir_all(&directory).map_err(|error| {
         ProfileStorageError(format!("cannot create {}: {error}", directory.display()))
@@ -2474,11 +2481,17 @@ pub(crate) fn sync_native_webviews(app: &AppHandle, snap: &BrowserSnapshot) -> R
 
     // Every webview of the active profile shares one data directory, so tabs see
     // each other's cookies, and no other profile can read them.
-    let store = app.try_state::<crate::store::StoreState>()
+    let store = app
+        .try_state::<crate::store::StoreState>()
         .ok_or_else(|| "Cannot synchronize tabs: profile store is unavailable".to_string())?;
-    let profile_id = store.0.lock().map_err(|error| format!("Profile store lock failed: {error}"))?
-        .active_profile_id.clone();
-    let profile_dir = ensure_profile_data_dir(app, &profile_id).map_err(|error| error.to_string())?;
+    let profile_id = store
+        .0
+        .lock()
+        .map_err(|error| format!("Profile store lock failed: {error}"))?
+        .active_profile_id
+        .clone();
+    let profile_dir =
+        ensure_profile_data_dir(app, &profile_id).map_err(|error| error.to_string())?;
 
     // Build shield init script for child webviews
     let shield_script = crate::adblock::AdblockInner::build_shield_init_script(true);
@@ -2817,7 +2830,9 @@ pub(crate) fn sync_native_webviews(app: &AppHandle, snap: &BrowserSnapshot) -> R
 }
 
 #[cfg(not(desktop))]
-fn sync_native_webviews(_app: &AppHandle, _snap: &BrowserSnapshot) -> Result<(), String> { Ok(()) }
+fn sync_native_webviews(_app: &AppHandle, _snap: &BrowserSnapshot) -> Result<(), String> {
+    Ok(())
+}
 
 macro_rules! sync_and_snapshot {
     ($app:expr, $state:expr) => {{
@@ -3646,7 +3661,8 @@ mod tests {
 
     #[test]
     fn profile_directory_creation_failure_returns_error_without_fallback() {
-        let root = std::env::temp_dir().join(format!("parikaram-profile-test-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("parikaram-profile-test-{}", uuid::Uuid::new_v4()));
         std::fs::write(&root, b"not a directory").expect("create test fixture");
         let result = ensure_profile_dir_in(&root, "work");
         assert!(result.is_err());

@@ -7,6 +7,8 @@ import { Sparkles, X, Send, Key, Trash2, Copy, ChevronDown, ChevronUp, Bot, Sett
 import type { DragRegionStyle } from "../types/style";
 import { listenAiStream } from "../lib/ai-stream";
 import { HAS_TAURI } from "../lib/tauri";
+import { saveProviderKey } from "../lib/provider-key";
+import { chooseDiscoveredModel } from "../lib/model-discovery";
 
 interface AiSidebarProps {
   snap: BrowserSnapshot | null;
@@ -30,7 +32,6 @@ const QUICK_ACTIONS: QuickAction[] = [
 ];
 
 /** Gemini tab configuration & localStorage persistence keys. */
-const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.5-pro"];
 const GEMINI_API_KEY_URL = "https://aistudio.google.com/apikey";
 const PANEL_TAB_KEY = "parikaram.neural.panel";
 const GEMINI_MODEL_KEY = "parikaram.neural.gemini.model";
@@ -122,7 +123,10 @@ function renderMarkdown(text: string): React.ReactNode[] {
 export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
   const [providers, setProviders] = useState<AiProviderInfo[]>([]);
   const [selectedProviderId, setSelectedProviderId] = useState("lmstudio");
-  const [models, setModels] = useState<string[]>([]);
+  const [modelCatalog, setModelCatalog] = useState<{
+    key: string; models: string[]; loading: boolean; error: string | null;
+  }>({ key: "", models: [], loading: false, error: null });
+  const [modelRefresh, setModelRefresh] = useState(0);
   const [selectedModel, setSelectedModel] = useState("");
   const [baseUrlOverride, setBaseUrlOverride] = useState("");
   const [apiKeyInput, setApiKeyInput] = useState("");
@@ -131,10 +135,12 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
   const [messages, setMessages] = useState<UiChatMessage[]>([]);
   const [inputText, setInputText] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
-  const [streamingRequestId, setStreamingRequestId] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const streamUnlistenRef = useRef<(() => void) | null>(null);
+  const activeRequestRef = useRef<string | null>(null);
+  const cancelledRequestsRef = useRef(new Set<string>());
+  const pendingStartsRef = useRef(new Set<string>());
 
   // Neural panel tab: local OpenAI-compatible provider vs Gemini cloud.
   const [panelTab, setPanelTab] = useState<"local" | "gemini">(() =>
@@ -149,11 +155,7 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
   const [showGeminiAuthForm, setShowGeminiAuthForm] = useState(false);
   const [geminiEmailInput, setGeminiEmailInput] = useState("");
   const [geminiKeyInput, setGeminiKeyInput] = useState("");
-  // Outside Tauri (plain Vite design review) the OS keychain is unavailable,
-  // so the Gemini key falls back to localStorage purely for UI state.
-  const [geminiLocalFallback, setGeminiLocalFallback] = useState(
-    () => !HAS_TAURI && !!readPreference(GEMINI_LOCAL_KEY_KEY),
-  );
+  const [keyError, setKeyError] = useState<string | null>(null);
 
   // Persist the selected tab and Gemini model across sessions.
   useEffect(() => {
@@ -178,35 +180,50 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
       .catch(console.error);
   }, []);
 
-  // Load models for the selected provider. Debounced (~400ms) so typing a
-  // Base URL override does not fire a request per keystroke; whenever the
-  // Weight selection is blank or the "local-model" placeholder, the first
-  // loaded model (e.g. qwen4-35b-a3b) is auto-selected.
+  // Model IDs come from the chosen provider. A key alone does not reliably
+  // identify its provider, so never guess where to send credentials.
+  const modelProviderId = panelTab === "gemini" ? "gemini" : selectedProviderId;
+  const modelOverride = panelTab === "gemini" ? "" : normalizeBaseUrl(baseUrlOverride);
+  const catalogKey = `${modelProviderId}\n${modelOverride}`;
+  const models = modelCatalog.key === catalogKey ? modelCatalog.models : [];
+  const modelLoading = modelCatalog.key !== catalogKey || modelCatalog.loading;
+  const modelError = modelCatalog.key === catalogKey ? modelCatalog.error : null;
+
   useEffect(() => {
     let cancelled = false;
     const timer = window.setTimeout(async () => {
+      if (!HAS_TAURI) {
+        setModelCatalog({ key: catalogKey, models: [], loading: false, error: "Model discovery requires the desktop app." });
+        return;
+      }
+      const provider = providers.find((item) => item.id === modelProviderId);
+      if (!provider) return;
+      if (provider.requires_key && !provider.has_key) {
+        setModelCatalog({ key: catalogKey, models: [], loading: false, error: "Save an API key to load this provider’s models." });
+        return;
+      }
+      setModelCatalog({ key: catalogKey, models: [], loading: true, error: null });
       try {
-        const normalizedOverride = normalizeBaseUrl(baseUrlOverride);
-        const r = await invoke<string[]>("list_provider_models", {
-          providerId: selectedProviderId,
-          baseUrlOverride: normalizedOverride || null,
+        const found = await invoke<string[]>("list_provider_models", {
+          providerId: modelProviderId,
+          baseUrlOverride: modelOverride || null,
         });
         if (cancelled) return;
-        const list = r as string[];
-        setModels(list);
-        // Select the first available model when the current model is unavailable.
-        if (list.length > 0) setSelectedModel((prev) => (list.includes(prev) ? prev : list[0]));
-      } catch {
+        setModelCatalog({ key: catalogKey, models: found, loading: false, error: found.length ? null : "The provider returned no models." });
+        if (found.length) {
+          if (modelProviderId === "gemini" && panelTab === "gemini") {
+            setGeminiModel((previous) => chooseDiscoveredModel(previous, provider.default_model, found));
+          } else {
+            setSelectedModel((previous) => chooseDiscoveredModel(previous, provider.default_model, found));
+          }
+        }
+      } catch (error) {
         if (cancelled) return;
-        const prov = providers.find((p) => p.id === selectedProviderId);
-        setModels(prov ? [prov.default_model] : []);
+        setModelCatalog({ key: catalogKey, models: [], loading: false, error: String(error) });
       }
     }, 400);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [selectedProviderId, baseUrlOverride, providers]);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [catalogKey, modelProviderId, modelOverride, panelTab, providers, modelRefresh]);
 
   // The command palette can hand the current page to the assistant.
   useEffect(() => {
@@ -223,8 +240,12 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
   // Drop the stream listener if the sidebar closes mid-stream.
   useEffect(
     () => () => {
+      const requestId = activeRequestRef.current;
+      activeRequestRef.current = null;
+      if (requestId && pendingStartsRef.current.has(requestId)) cancelledRequestsRef.current.add(requestId);
       streamUnlistenRef.current?.();
       streamUnlistenRef.current = null;
+      if (requestId) void invoke("cancel_ai_stream", { requestId }).catch(console.error);
     },
     [],
   );
@@ -240,7 +261,7 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
   // Gemini sign-in state lives in the OS keychain (has_key); profile metadata
   // is persisted separately in localStorage.
   const geminiProvider = providers.find((p) => p.id === "gemini");
-  const geminiSignedIn = (geminiProvider?.has_key ?? false) || geminiLocalFallback;
+  const geminiSignedIn = geminiProvider?.has_key ?? false;
   const effectiveProviderId = panelTab === "gemini" ? "gemini" : selectedProviderId;
   const effectiveModel = panelTab === "gemini" ? geminiModel : selectedModel;
 
@@ -276,51 +297,65 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
     setIsStreaming(true);
 
     const requestId = createId("stream");
-    setStreamingRequestId(requestId);
+    activeRequestRef.current = requestId;
 
     // Subscribe before invoking so no early token is lost.
     streamUnlistenRef.current?.();
-    const unlisten = await listenAiStream(requestId, {
-      onChunk: (delta) => {
-        setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + delta } : m)));
-      },
-      onDone: (fullText) => {
-        setMessages((prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, content: fullText || m.content, streaming: false } : m)),
-        );
-        setIsStreaming(false);
-        setStreamingRequestId("");
-        streamUnlistenRef.current = null;
-      },
-      onError: (message) => {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? { ...m, streaming: false, error: message, content: m.content || `Error: ${message}` }
-              : m,
-          ),
-        );
-        setIsStreaming(false);
-        setStreamingRequestId("");
-        streamUnlistenRef.current = null;
-      },
-    });
-    streamUnlistenRef.current = unlisten;
-
+    let unlisten: (() => void) | undefined;
     try {
+      unlisten = await listenAiStream(requestId, {
+        onChunk: (delta) => {
+          setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + delta } : m)));
+        },
+        onDone: (fullText) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, content: fullText || m.content, streaming: false } : m)),
+          );
+          activeRequestRef.current = null;
+          setIsStreaming(false);
+          streamUnlistenRef.current = null;
+        },
+        onError: (message) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, streaming: false, error: message, content: m.content || `Error: ${message}` }
+                : m,
+            ),
+          );
+          activeRequestRef.current = null;
+          setIsStreaming(false);
+          streamUnlistenRef.current = null;
+        },
+      });
+      if (activeRequestRef.current !== requestId) {
+        cancelledRequestsRef.current.delete(requestId);
+        unlisten();
+        return;
+      }
+      streamUnlistenRef.current = unlisten;
+      pendingStartsRef.current.add(requestId);
       await invoke("stream_ai_chat", {
         req: {
           request_id: requestId,
           provider_id: effectiveProviderId,
           model: effectiveModel,
-          base_url_override: normalizeBaseUrl(baseUrlOverride) || null,
+          base_url_override: panelTab === "gemini" ? null : normalizeBaseUrl(baseUrlOverride) || null,
           messages: [...history, { role: "user", content: text }],
           page_context: getPageContext(),
           temperature: 0.7,
         },
       });
+      pendingStartsRef.current.delete(requestId);
+      if (cancelledRequestsRef.current.delete(requestId)) {
+        await invoke("cancel_ai_stream", { requestId }).catch(console.error);
+      }
     } catch (e) {
-      unlisten();
+      pendingStartsRef.current.delete(requestId);
+      cancelledRequestsRef.current.delete(requestId);
+      unlisten?.();
+      if (activeRequestRef.current !== requestId) return;
+      activeRequestRef.current = null;
       streamUnlistenRef.current = null;
       const message = String(e);
       setMessages((prev) =>
@@ -329,17 +364,17 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
         ),
       );
       setIsStreaming(false);
-      setStreamingRequestId("");
     }
   };
 
   const handleStop = async () => {
-    const requestId = streamingRequestId;
+    const requestId = activeRequestRef.current;
+    activeRequestRef.current = null;
+    if (requestId && pendingStartsRef.current.has(requestId)) cancelledRequestsRef.current.add(requestId);
     streamUnlistenRef.current?.();
     streamUnlistenRef.current = null;
     setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
     setIsStreaming(false);
-    setStreamingRequestId("");
     if (requestId) {
       await invoke("cancel_ai_stream", { requestId }).catch(console.error);
     }
@@ -352,8 +387,16 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
 
   const handleSaveKey = async () => {
     if (!apiKeyInput.trim()) return;
-    await invoke("set_provider_api_key", { providerId: selectedProviderId, apiKey: apiKeyInput }).catch(console.error);
+    try {
+      await saveProviderKey(selectedProviderId, apiKeyInput.trim());
+      setKeyError(null);
+    } catch (error) {
+      console.error("Failed to save provider key:", error);
+      setKeyError("Could not save the key to OS credential storage. Please try again.");
+      return;
+    }
     setApiKeyInput("");
+    setModelRefresh((value) => value + 1);
     const updated = await invoke<AiProviderInfo[]>("list_ai_providers").catch(() => [] as AiProviderInfo[]);
     if (updated.length) setProviders(updated as AiProviderInfo[]);
   };
@@ -383,20 +426,19 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
   const handleGeminiSignIn = async () => {
     const key = geminiKeyInput.trim();
     if (!key) return;
-    let stored = false;
-    if (HAS_TAURI) {
-      stored = await invoke("set_provider_api_key", { providerId: "gemini", apiKey: key })
-        .then(() => true)
-        .catch(() => false);
-    }
-    if (!stored) {
-      localStorage.setItem(GEMINI_LOCAL_KEY_KEY, key);
-      setGeminiLocalFallback(true);
+    try {
+      await saveProviderKey("gemini", key);
+      setKeyError(null);
+    } catch (error) {
+      console.error("Failed to save Gemini key:", error);
+      setKeyError("Could not save the key to OS credential storage. Please try again.");
+      return;
     }
     const profile = geminiEmailInput.trim() || "Google Account";
     setGeminiProfile(profile);
-    localStorage.setItem(GEMINI_PROFILE_KEY, profile);
+    writePreference(GEMINI_PROFILE_KEY, profile);
     setGeminiKeyInput("");
+    setModelRefresh((value) => value + 1);
     setGeminiEmailInput("");
     setShowGeminiAuthForm(false);
     await refreshProviders();
@@ -404,12 +446,17 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
 
   const handleGeminiSignOut = async () => {
     if (HAS_TAURI) {
-      await invoke("delete_provider_api_key", { providerId: "gemini" }).catch(console.error);
+      try {
+        await invoke("delete_provider_api_key", { providerId: "gemini" });
+      } catch (error) {
+        console.error("Failed to delete Gemini key:", error);
+        setKeyError("Could not remove the key from OS credential storage. Please try again.");
+        return;
+      }
     }
     localStorage.removeItem(GEMINI_LOCAL_KEY_KEY);
     localStorage.removeItem(GEMINI_PROFILE_KEY);
     setGeminiProfile(null);
-    setGeminiLocalFallback(false);
     setShowGeminiAuthForm(false);
     await refreshProviders();
   };
@@ -523,10 +570,11 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
           </label>
           <select
             id="ai-model"
-            value={selectedModel}
+            value={models.includes(selectedModel) ? selectedModel : ""}
             onChange={(e) => setSelectedModel(e.target.value)}
             className="field mono flex-1 cursor-pointer py-1 text-[11px]"
           >
+            <option value="">{modelLoading ? "Loading models…" : "Select a discovered model"}</option>
             {models.map((m) => (
               <option key={m} value={m}>
                 {m}
@@ -534,6 +582,15 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
             ))}
           </select>
         </div>
+
+        <div className="flex items-center gap-2">
+          <label htmlFor="ai-custom-model" className="w-14 shrink-0 text-[10px] uppercase tracking-widest text-[var(--text-muted)]">Custom</label>
+          <input id="ai-custom-model" value={selectedModel} onChange={(e) => setSelectedModel(e.target.value)}
+            placeholder="Or enter a model ID" className="field mono flex-1 py-1 text-[11px]" />
+          <button type="button" onClick={() => setModelRefresh((value) => value + 1)} className="text-[10px] text-[var(--text-secondary)]">Refresh</button>
+        </div>
+        {modelError && <p role="status" className="text-[10px] text-rose-400">{modelError}</p>}
+        {!modelError && !modelLoading && models.length > 0 && <p className="text-[10px] text-[var(--text-muted)]">{models.length} models listed. Availability for chat depends on your account.</p>}
 
         <button
           onClick={() => setShowKeyDrawer(!showKeyDrawer)}
@@ -581,6 +638,7 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
                     <button onClick={handleSaveKey} className="btn-accent mt-1.5 w-full !text-[11px]">
                       Save to OS keychain
                     </button>
+                    {keyError && <p role="alert" className="text-[11px] text-rose-400">{keyError}</p>}
                   </>
                 ) : (
                   <div className="glass-soft flex items-center gap-2 px-2.5 py-1.5">
@@ -602,6 +660,7 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
         <div className="space-y-2 border-b border-[var(--stroke-soft)] px-3.5 py-2.5">
           {geminiSignedIn ? (
             <>
+              {keyError && <p role="alert" className="text-[11px] text-rose-400">{keyError}</p>}
               <div className="flex items-center gap-2 rounded-lg border border-[#262837] bg-[#181a24] px-2.5 py-1.5">
                 <Key size={11} className="text-emerald-500" aria-hidden="true" />
                 <span className="min-w-0 flex-1 truncate text-[10.5px] text-[var(--text-secondary)]">
@@ -623,17 +682,26 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
                 </label>
                 <select
                   id="ai-gemini-model"
-                  value={geminiModel}
+                  value={models.includes(geminiModel) ? geminiModel : ""}
                   onChange={(e) => setGeminiModel(e.target.value)}
                   className="field mono flex-1 cursor-pointer py-1 text-[11px]"
                 >
-                  {GEMINI_MODELS.map((m) => (
+                  <option value="">{modelLoading ? "Loading models…" : "Select a discovered model"}</option>
+                  {models.map((m) => (
                     <option key={m} value={m}>
                       {m}
                     </option>
                   ))}
                 </select>
               </div>
+              <div className="flex items-center gap-2">
+                <label htmlFor="ai-gemini-custom-model" className="w-14 shrink-0 text-[10px] uppercase tracking-widest text-[var(--text-muted)]">Custom</label>
+                <input id="ai-gemini-custom-model" value={geminiModel} onChange={(e) => setGeminiModel(e.target.value)}
+                  placeholder="Or enter a model ID" className="field mono flex-1 py-1 text-[11px]" />
+                <button type="button" onClick={() => setModelRefresh((value) => value + 1)} className="text-[10px] text-[var(--text-secondary)]">Refresh</button>
+              </div>
+              {modelError && <p role="status" className="text-[10px] text-rose-400">{modelError}</p>}
+              {!modelError && !modelLoading && models.length > 0 && <p className="text-[10px] text-[var(--text-muted)]">{models.length} models listed. Availability for chat depends on your account.</p>}
             </>
           ) : (
             <div className="space-y-2 rounded-xl border border-[#262837] bg-[#181a24] p-3.5">
@@ -648,6 +716,7 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
               </button>
               {showGeminiAuthForm && (
                 <div className="animate-fade space-y-1.5 pt-1">
+                  {keyError && <p role="alert" className="text-[11px] text-rose-400">{keyError}</p>}
                   <label htmlFor="ai-gemini-email" className="text-[10px] text-[var(--text-muted)]">
                     Email (optional)
                   </label>

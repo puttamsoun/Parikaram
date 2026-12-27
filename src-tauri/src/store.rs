@@ -1218,11 +1218,17 @@ pub async fn upsert_canvas_node(
     let now = chrono_utc_ms();
     {
         let inner = state.0.lock().map_err(|e| e.to_string())?;
-        let belongs_to_other_profile: bool = inner.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM canvas_nodes WHERE id=?1 AND profile_id<>?2)",
-            rusqlite::params![&node.id, &inner.active_profile_id], |row| row.get(0),
-        ).map_err(|e| e.to_string())?;
-        if belongs_to_other_profile { return Err("Canvas node belongs to another profile".into()); }
+        let belongs_to_other_profile: bool = inner
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM canvas_nodes WHERE id=?1 AND profile_id<>?2)",
+                rusqlite::params![&node.id, &inner.active_profile_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if belongs_to_other_profile {
+            return Err("Canvas node belongs to another profile".into());
+        }
         inner.conn.execute(
             "INSERT OR REPLACE INTO canvas_nodes (id, profile_id, space_id, kind, title, content, url, x, y, width, height, updated_at)          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             rusqlite::params![&node.id, &inner.active_profile_id, &node.space_id, &node.kind, &node.title,
@@ -1291,11 +1297,17 @@ pub async fn upsert_canvas_edge(
     let space_id = edge.space_id.clone();
     {
         let inner = state.0.lock().map_err(|e| e.to_string())?;
-        let belongs_to_other_profile: bool = inner.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM canvas_edges WHERE id=?1 AND profile_id<>?2)",
-            rusqlite::params![&edge.id, &inner.active_profile_id], |row| row.get(0),
-        ).map_err(|e| e.to_string())?;
-        if belongs_to_other_profile { return Err("Canvas edge belongs to another profile".into()); }
+        let belongs_to_other_profile: bool = inner
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM canvas_edges WHERE id=?1 AND profile_id<>?2)",
+                rusqlite::params![&edge.id, &inner.active_profile_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if belongs_to_other_profile {
+            return Err("Canvas edge belongs to another profile".into());
+        }
         inner.conn.execute(
             "INSERT OR REPLACE INTO canvas_edges (id, profile_id, space_id, source_id, target_id, label)          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![&edge.id, &inner.active_profile_id, &edge.space_id, &edge.source_id, &edge.target_id, &edge.label],

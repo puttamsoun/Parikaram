@@ -64,8 +64,15 @@ function AiCardNode({ node }: { node: UiCanvasNode }) {
   const [isStreaming, setIsStreaming] = useState(false);
   const [inputText, setInputText] = useState("");
   const unlistenRef = useRef<(() => void) | null>(null);
+  const activeRequestRef = useRef<string | null>(null);
+  const cancelledRequestsRef = useRef(new Set<string>());
+  const pendingStartsRef = useRef(new Set<string>());
 
   useEffect(() => () => {
+    const requestId = activeRequestRef.current;
+    activeRequestRef.current = null;
+    if (requestId && pendingStartsRef.current.has(requestId)) cancelledRequestsRef.current.add(requestId);
+    if (requestId) void invoke("cancel_ai_stream", { requestId }).catch(console.error);
     unlistenRef.current?.();
     unlistenRef.current = null;
   }, []);
@@ -77,39 +84,48 @@ function AiCardNode({ node }: { node: UiCanvasNode }) {
     const config = parseCardConfig(node.content);
     const requestId = `canvas-${node.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+    activeRequestRef.current = requestId;
     setInputText("");
     setIsStreaming(true);
     setMessages((prev) => [...prev, { role: "user", content: text }, { role: "assistant", content: "" }]);
 
     unlistenRef.current?.();
-    const unlisten = await listenAiStream(requestId, {
-      onChunk: (delta) => {
-        setMessages((prev) => {
-          const next = [...prev];
-          const last = next[next.length - 1];
-          if (last?.role === "assistant") next[next.length - 1] = { ...last, content: last.content + delta };
-          return next;
-        });
-      },
-      onDone: (fullText) => {
-        setMessages((prev) => {
-          const next = [...prev];
-          const last = next[next.length - 1];
-          if (last?.role === "assistant") next[next.length - 1] = { ...last, content: fullText || last.content };
-          return next;
-        });
-        setIsStreaming(false);
-        unlistenRef.current = null;
-      },
-      onError: (message) => {
-        setMessages((prev) => [...prev, { role: "system", content: `Error: ${message}` }]);
-        setIsStreaming(false);
-        unlistenRef.current = null;
-      },
-    });
-    unlistenRef.current = unlisten;
-
+    let unlisten: (() => void) | undefined;
     try {
+      unlisten = await listenAiStream(requestId, {
+        onChunk: (delta) => {
+          setMessages((prev) => {
+            const next = [...prev];
+            const last = next[next.length - 1];
+            if (last?.role === "assistant") next[next.length - 1] = { ...last, content: last.content + delta };
+            return next;
+          });
+        },
+        onDone: (fullText) => {
+          setMessages((prev) => {
+            const next = [...prev];
+            const last = next[next.length - 1];
+            if (last?.role === "assistant") next[next.length - 1] = { ...last, content: fullText || last.content };
+            return next;
+          });
+          activeRequestRef.current = null;
+          setIsStreaming(false);
+          unlistenRef.current = null;
+        },
+        onError: (message) => {
+          setMessages((prev) => [...prev, { role: "system", content: `Error: ${message}` }]);
+          activeRequestRef.current = null;
+          setIsStreaming(false);
+          unlistenRef.current = null;
+        },
+      });
+      if (activeRequestRef.current !== requestId) {
+        cancelledRequestsRef.current.delete(requestId);
+        unlisten();
+        return;
+      }
+      unlistenRef.current = unlisten;
+      pendingStartsRef.current.add(requestId);
       await invoke("stream_ai_chat", {
         req: {
           request_id: requestId,
@@ -121,8 +137,16 @@ function AiCardNode({ node }: { node: UiCanvasNode }) {
           temperature: 0.7,
         },
       });
+      pendingStartsRef.current.delete(requestId);
+      if (cancelledRequestsRef.current.delete(requestId)) {
+        await invoke("cancel_ai_stream", { requestId }).catch(console.error);
+      }
     } catch (e) {
-      unlisten();
+      pendingStartsRef.current.delete(requestId);
+      cancelledRequestsRef.current.delete(requestId);
+      unlisten?.();
+      if (activeRequestRef.current !== requestId) return;
+      activeRequestRef.current = null;
       unlistenRef.current = null;
       setMessages((prev) => [...prev, { role: "system", content: `Error: ${String(e)}` }]);
       setIsStreaming(false);
