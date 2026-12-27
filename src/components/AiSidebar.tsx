@@ -397,18 +397,18 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
     }
     setApiKeyInput("");
     setModelRefresh((value) => value + 1);
-    const updated = await invoke<AiProviderInfo[]>("list_ai_providers").catch(() => [] as AiProviderInfo[]);
+    const updated = await invoke<AiProviderInfo[]>("list_ai_providers").catch((error) => { console.error("Failed to load AI providers:", error); return [] as AiProviderInfo[]; });
     if (updated.length) setProviders(updated as AiProviderInfo[]);
   };
 
   const handleDeleteKey = async () => {
     await invoke("delete_provider_api_key", { providerId: selectedProviderId }).catch(console.error);
-    const updated = await invoke<AiProviderInfo[]>("list_ai_providers").catch(() => [] as AiProviderInfo[]);
+    const updated = await invoke<AiProviderInfo[]>("list_ai_providers").catch((error) => { console.error("Failed to load AI providers:", error); return [] as AiProviderInfo[]; });
     if (updated.length) setProviders(updated as AiProviderInfo[]);
   };
 
   const refreshProviders = async () => {
-    const updated = await invoke<AiProviderInfo[]>("list_ai_providers").catch(() => [] as AiProviderInfo[]);
+    const updated = await invoke<AiProviderInfo[]>("list_ai_providers").catch((error) => { console.error("Failed to load AI providers:", error); return [] as AiProviderInfo[]; });
     if (updated.length) setProviders(updated as AiProviderInfo[]);
   };
 

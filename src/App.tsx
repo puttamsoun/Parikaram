@@ -576,7 +576,7 @@ function App() {
       // fullscreen bridge script on the Rust side.
       if (e.key === "F11") {
         e.preventDefault();
-        void invoke("toggle_browser_fullscreen");
+        void invoke("toggle_browser_fullscreen").catch((error) => console.error("Failed to toggle fullscreen:", error));
         return;
       }
       if (!mod) return;
@@ -758,6 +758,7 @@ function App() {
             <Sidebar
               snap={snap}
               onRefresh={refreshTabs}
+              onProfilesChanged={refreshStore}
               collapsed={sidebarCollapsed}
               onToggleCollapse={() => setSidebarCollapsed((p) => !p)}
               onApplySplit={splitWith}

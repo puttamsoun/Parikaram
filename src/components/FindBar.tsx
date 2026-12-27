@@ -28,7 +28,7 @@ export function FindBar({ label, onClose }: FindBarProps) {
   useEffect(() => {
     if (!HAS_TAURI || !label) return;
     return () => {
-      invoke("clear_find_in_page", { label }).catch(() => {});
+      invoke("clear_find_in_page", { label }).catch((error) => console.error("Failed to clear find-in-page:", error));
     };
   }, [label]);
 

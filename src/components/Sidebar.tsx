@@ -41,6 +41,7 @@ import { ShortcutBadge } from "./ShortcutBadge";
 interface SidebarProps {
   snap: BrowserSnapshot | null;
   onRefresh: () => void;
+  onProfilesChanged: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
   /** Applies a split pair with an explicit layout (Side-by-Side / Top-Bottom). */
@@ -96,6 +97,7 @@ function SpaceIcon({ name, size = 14 }: { name: string; size?: number }) {
 export function Sidebar({
   snap,
   onRefresh,
+  onProfilesChanged,
   collapsed,
   onToggleCollapse,
   onApplySplit,
@@ -473,11 +475,12 @@ export function Sidebar({
             <ProfileSwitcher
               profiles={profiles}
               activeProfileId={activeProfileId}
-              onSwitch={(pid) => invoke("switch_profile", { profileId: pid }).then(onRefresh).catch(console.error)}
+              onSwitch={() => { onRefresh(); onProfilesChanged(); }}
+              onCreated={onProfilesChanged}
               onCreateNew={() => {
                 const name = `Profile ${profiles.length + 1}`;
                 invoke("create_profile", { name, accentColor: "#6366f1" })
-                  .then(() => onRefresh())
+                  .then(() => onProfilesChanged())
                   .catch(console.error);
               }}
             />

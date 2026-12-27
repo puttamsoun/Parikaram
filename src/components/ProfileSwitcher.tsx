@@ -8,10 +8,11 @@ interface ProfileSwitcherProps {
   profiles: ProfileRecord[];
   activeProfileId: string;
   onSwitch: (profileId: string) => void;
+  onCreated: () => void;
   onCreateNew: () => void;
 }
 
-export function ProfileSwitcher({ profiles, activeProfileId, onSwitch, onCreateNew }: ProfileSwitcherProps) {
+export function ProfileSwitcher({ profiles, activeProfileId, onSwitch, onCreated, onCreateNew }: ProfileSwitcherProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
@@ -36,6 +37,7 @@ export function ProfileSwitcher({ profiles, activeProfileId, onSwitch, onCreateN
       .then(() => {
         setNewName("");
         setShowCreate(false);
+        onCreated();
       })
       .catch(console.error);
   };

@@ -105,7 +105,7 @@ export function CommandPalette({
       }
       invoke("search_history", { query: trimmed, limit: 5 })
         .then((r) => setHistoryResults(r as HistoryEntry[]))
-        .catch(() => setHistoryResults([]));
+        .catch((error) => { console.error("Failed to search history:", error); setHistoryResults([]); });
       invoke("list_bookmarks")
         .then((r) => {
           const lower = trimmed.toLowerCase();
@@ -115,7 +115,7 @@ export function CommandPalette({
               .slice(0, 5),
           );
         })
-        .catch(() => setBookmarkResults([]));
+        .catch((error) => { console.error("Failed to load bookmarks:", error); setBookmarkResults([]); });
     }, 150);
     return () => window.clearTimeout(timer);
   }, [query]);

@@ -234,11 +234,13 @@ export function WorkCanvas({ snap, activeSpaceId }: WorkCanvasProps) {
 
   // Persist node on drag end / content edit
   const persistNode = useCallback(async (node: UiCanvasNode) => {
-    try { await invoke("upsert_canvas_node", { node }); } catch { /* persistence is best-effort */ }
+    try { await invoke("upsert_canvas_node", { node }); }
+    catch (error) { console.error("Failed to save canvas node:", error); }
   }, []);
 
   const persistEdge = useCallback(async (edge: UiCanvasEdge) => {
-    try { await invoke("upsert_canvas_edge", { edge }); } catch { /* persistence is best-effort */ }
+    try { await invoke("upsert_canvas_edge", { edge }); }
+    catch (error) { console.error("Failed to save canvas edge:", error); }
   }, []);
 
   /* ── Mouse handlers for pan/zoom/drag/connect ─────────────── */
@@ -326,7 +328,8 @@ export function WorkCanvas({ snap, activeSpaceId }: WorkCanvasProps) {
   }, [spaceId, nodes.length, panX, panY, zoom, persistNode]);
 
   const deleteNode = useCallback(async (id: string) => {
-    try { await invoke("delete_canvas_node", { spaceId, id }); } catch { /* persistence is best-effort */ }
+    try { await invoke("delete_canvas_node", { spaceId, id }); }
+    catch (error) { console.error("Failed to delete canvas node:", error); return; }
     setNodes((prev) => prev.filter((n) => n.id !== id));
     setEdges((prev) => prev.filter((e) => e.source_id !== id && e.target_id !== id));
   }, [spaceId]);
