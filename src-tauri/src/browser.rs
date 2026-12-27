@@ -460,6 +460,7 @@ pub fn ensure_profile_data_dir(
     ensure_profile_dir_in(&profiles_root(app)?, profile_id)
 }
 
+#[derive(Clone)]
 pub struct BrowserInner {
     pub spaces: Vec<Space>,
     pub active_space_id: String,
@@ -2439,6 +2440,19 @@ fn install_download_tracking(app: &AppHandle, webview: &tauri::Webview) {
 fn install_download_tracking(_app: &AppHandle, _webview: &tauri::Webview) {}
 
 #[cfg(desktop)]
+pub(crate) fn close_profile_webviews(app: &AppHandle) -> Result<(), String> {
+    let _sync_guard = WEBVIEW_SYNC_LOCK.lock().map_err(|e| e.to_string())?;
+    for (label, webview) in app.webviews() {
+        if label.starts_with("tab-") {
+            webview
+                .close()
+                .map_err(|e| format!("Failed to close {label}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(desktop)]
 pub(crate) fn sync_native_webviews(app: &AppHandle, snap: &BrowserSnapshot) -> Result<(), String> {
     use tauri::webview::WebviewBuilder;
     use tauri::{LogicalPosition, LogicalSize, Rect, WebviewUrl};
@@ -2518,7 +2532,10 @@ pub(crate) fn sync_native_webviews(app: &AppHandle, snap: &BrowserSnapshot) -> R
     for label in &existing_labels {
         if let Some(stripped) = label.strip_prefix("tab-") {
             if !valid_ids.contains(stripped) {
-                let _ = app.get_webview(label).map(|wv| wv.close());
+                if let Some(wv) = app.get_webview(label) {
+                    wv.close()
+                        .map_err(|error| format!("Failed to close {label}: {error}"))?;
+                }
             }
         }
     }
@@ -2671,7 +2688,9 @@ pub(crate) fn sync_native_webviews(app: &AppHandle, snap: &BrowserSnapshot) -> R
                         // and auto-opening Download Manager popover.
                         install_download_tracking(app, &webview);
                     }
-                    Err(e) => eprintln!("Failed to add primary child webview {}: {}", label, e),
+                    Err(e) => {
+                        return Err(format!("Failed to add primary child webview {label}: {e}"))
+                    }
                 }
             }
         } else {
@@ -2805,7 +2824,7 @@ pub(crate) fn sync_native_webviews(app: &AppHandle, snap: &BrowserSnapshot) -> R
                             install_download_tracking(app, &webview);
                         }
                         Err(e) => {
-                            eprintln!("Failed to add split child webview tab-{}: {}", sid, e)
+                            return Err(format!("Failed to add split child webview tab-{sid}: {e}"))
                         }
                     }
                 }

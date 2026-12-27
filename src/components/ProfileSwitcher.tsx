@@ -18,6 +18,8 @@ export function ProfileSwitcher({ profiles, activeProfileId, onSwitch, onCreated
   const [newName, setNewName] = useState("");
   const dropdownRef = useRef<HTMLDivElement>(null);
 
+  const [switchError, setSwitchError] = useState("");
+  const [switching, setSwitching] = useState(false);
   const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0];
 
   useEffect(() => {
@@ -43,18 +45,26 @@ export function ProfileSwitcher({ profiles, activeProfileId, onSwitch, onCreated
   };
 
   const handleSwitch = async (profileId: string) => {
+    if (switching || profileId === activeProfileId) return;
     setIsOpen(false);
     setShowCreate(false);
-    await invoke("switch_profile", { profileId })
-      .then(() => {
-        onSwitch(profileId);
-      })
-      .catch(console.error);
+    setSwitchError("");
+    setSwitching(true);
+    try {
+      await invoke("switch_profile", { profileId });
+    } catch (error) {
+      setSwitchError(`Could not switch profile: ${String(error)}`);
+    } finally {
+      onSwitch(profileId);
+      setSwitching(false);
+    }
   };
 
   return (
     <div ref={dropdownRef} className="relative">
+      {switchError && <div role="alert" className="mb-2 rounded border border-rose-500/40 bg-slate-950 p-2 text-xs text-rose-200">{switchError} <button className="underline" onClick={() => setSwitchError("")}>Dismiss</button></div>}
       <button
+        disabled={switching}
         onClick={() => setIsOpen((p) => !p)}
         aria-expanded={isOpen}
         aria-haspopup="menu"

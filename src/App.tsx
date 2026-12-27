@@ -776,7 +776,7 @@ function App() {
               }`}
             >
               {workMode ? (
-                <WorkCanvas snap={snap} activeSpaceId={snap.active_space_id} />
+                <WorkCanvas key={activeProfileId} snap={snap} activeSpaceId={snap.active_space_id} activeProfileId={activeProfileId} />
               ) : (
                 <>
                   <ViewportHost

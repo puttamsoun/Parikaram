@@ -316,10 +316,13 @@ export function AiSidebar({ snap, onClose, onRefresh }: AiSidebarProps) {
           streamUnlistenRef.current = null;
         },
         onError: (message) => {
+          if (message.startsWith("Stream stopped without")) {
+            void invoke("cancel_ai_stream", { requestId }).catch(console.error);
+          }
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId
-                ? { ...m, streaming: false, error: message, content: m.content || `Error: ${message}` }
+                ? { ...m, streaming: false, error: message, content: m.content ? `${m.content}\n\nError: ${message}` : `Error: ${message}` }
                 : m,
             ),
           );

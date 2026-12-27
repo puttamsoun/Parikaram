@@ -668,7 +668,8 @@ pub async fn switch_profile(
     // Verify isolation before mutating the selected profile or closing existing tabs.
     crate::browser::ensure_profile_data_dir(&app, &profile_id)
         .map_err(|error| error.to_string())?;
-    {
+    // Read the target workspace before committing either state change.
+    let (previous_profile, spaces_json, tabs_json) = {
         let mut inner = store.0.lock().map_err(|e| e.to_string())?;
         let exists: i64 = inner
             .conn
@@ -681,19 +682,22 @@ pub async fn switch_profile(
         if exists == 0 {
             return Err("Unknown profile".to_string());
         }
-        inner.active_profile_id = profile_id.clone();
-    }
-    // Drop pending permission prompts from the previous profile context.
-    if let Some(perms) = app.try_state::<crate::permissions::PermissionState>() {
-        if let Ok(mut pending) = perms.0.lock() {
-            pending.clear();
-        }
-    }
-    let (spaces_json, tabs_json) = store.load_workspace_snapshot()?;
+        let previous = std::mem::replace(&mut inner.active_profile_id, profile_id.clone());
+        let workspace = inner.load_workspace_snapshot();
+        inner.active_profile_id = previous.clone();
+        let (spaces, tabs) = workspace?;
+        (previous, spaces, tabs)
+    };
 
-    // Rebuild BrowserState from persisted data
-    {
+    // Acquire both locks before changing either profile or browser state.
+    let previous_browser = {
+        let mut inner = store.0.lock().map_err(|e| e.to_string())?;
         let mut browser_inner = browser.0.lock().map_err(|e| e.to_string())?;
+        if inner.active_profile_id != previous_profile {
+            return Err("Profile changed during switch; please retry".to_string());
+        }
+        let previous_browser = browser_inner.clone();
+        inner.active_profile_id = profile_id.clone();
         browser_inner.spaces.clear();
         browser_inner.tabs.clear();
 
@@ -775,13 +779,42 @@ pub async fn switch_profile(
             });
             browser_inner.active_tab_id = Some(tid);
         }
-    }
+        previous_browser
+    };
 
     let snap = browser.snapshot();
 
     #[cfg(desktop)]
-    crate::browser::sync_native_webviews(&app, &snap)?;
+    // Close old-profile webviews before creating any target-profile views, even
+    // when tab IDs collide. Both close and sync failures use the same rollback.
+    if let Err(error) = crate::browser::close_profile_webviews(&app)
+        .and_then(|()| crate::browser::sync_native_webviews(&app, &snap))
+    {
+        let close_result = crate::browser::close_profile_webviews(&app);
+        {
+            let mut inner = store.0.lock().map_err(|e| e.to_string())?;
+            let mut browser_inner = browser.0.lock().map_err(|e| e.to_string())?;
+            inner.active_profile_id = previous_profile;
+            *browser_inner = previous_browser;
+        }
+        if let Err(close_error) = close_result {
+            return Err(format!("Profile switch failed: {error}. Could not close new profile tabs: {close_error}. Restart the app immediately."));
+        }
+        let restored = browser.snapshot();
+        return match crate::browser::sync_native_webviews(&app, &restored) {
+            Ok(()) => Err(format!("Profile switch failed and was rolled back: {error}")),
+            Err(restore_error) => Err(format!("Profile switch failed: {error}. The previous profile was restored, but its tabs could not be restored: {restore_error}. Restart the app.")),
+        };
+    }
+    #[cfg(not(desktop))]
+    let _ = previous_browser;
 
+    // Permission prompts belong to the previous profile only after a successful switch.
+    if let Some(perms) = app.try_state::<crate::permissions::PermissionState>() {
+        if let Ok(mut pending) = perms.0.lock() {
+            pending.clear();
+        }
+    }
     serde_json::to_value(snap).map_err(|e| e.to_string())
 }
 
@@ -1207,7 +1240,9 @@ pub async fn list_canvas_nodes(
             })
         })
         .map_err(|e| e.to_string())?;
-    Ok(nodes.filter_map(|r| r.ok()).collect())
+    nodes
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1218,6 +1253,9 @@ pub async fn upsert_canvas_node(
     let now = chrono_utc_ms();
     {
         let inner = state.0.lock().map_err(|e| e.to_string())?;
+        if node.profile_id != inner.active_profile_id {
+            return Err("Profile changed before canvas card could be saved".into());
+        }
         let belongs_to_other_profile: bool = inner
             .conn
             .query_row(
@@ -1243,23 +1281,28 @@ pub async fn delete_canvas_node(
     state: tauri::State<'_, StoreState>,
     space_id: String,
     id: String,
+    expected_profile_id: String,
 ) -> Result<Vec<CanvasNodeRecord>, String> {
     {
-        let inner = state.0.lock().map_err(|e| e.to_string())?;
-        inner
-            .conn
+        let mut inner = state.0.lock().map_err(|e| e.to_string())?;
+        if inner.active_profile_id != expected_profile_id {
+            return Err("Profile changed before canvas card could be deleted".into());
+        }
+        let profile_id = inner.active_profile_id.clone();
+        let transaction = inner.conn.transaction().map_err(|e| e.to_string())?;
+        transaction
             .execute(
                 "DELETE FROM canvas_edges WHERE (source_id=?1 OR target_id=?1) AND profile_id=?2 AND space_id=?3",
-                rusqlite::params![&id, &inner.active_profile_id, &space_id],
+                rusqlite::params![&id, &profile_id, &space_id],
             )
             .map_err(|e| e.to_string())?;
-        inner
-            .conn
+        transaction
             .execute(
                 "DELETE FROM canvas_nodes WHERE id=?1 AND space_id=?2 AND profile_id=?3",
-                rusqlite::params![&id, &space_id, &inner.active_profile_id],
+                rusqlite::params![&id, &space_id, &profile_id],
             )
             .map_err(|e| e.to_string())?;
+        transaction.commit().map_err(|e| e.to_string())?;
     }
     list_canvas_nodes(state, space_id).await
 }
@@ -1286,7 +1329,9 @@ pub async fn list_canvas_edges(
             })
         })
         .map_err(|e| e.to_string())?;
-    Ok(edges.filter_map(|r| r.ok()).collect())
+    edges
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1297,6 +1342,9 @@ pub async fn upsert_canvas_edge(
     let space_id = edge.space_id.clone();
     {
         let inner = state.0.lock().map_err(|e| e.to_string())?;
+        if edge.profile_id != inner.active_profile_id {
+            return Err("Profile changed before canvas link could be saved".into());
+        }
         let belongs_to_other_profile: bool = inner
             .conn
             .query_row(

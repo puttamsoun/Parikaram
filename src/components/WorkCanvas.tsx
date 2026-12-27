@@ -5,10 +5,12 @@ import type { CanvasNodeKind, UiCanvasNode, UiCanvasEdge } from "../types/canvas
 import { AI_AGENT_PROMPTS, CANVAS_DEFAULTS } from "../types/canvas";
 import { Plus, Copy, Zap, Minus, Maximize2, Link2, Trash2, Bot, Globe, Table as TableIcon, Code, Sparkles } from "lucide-react";
 import { listenAiStream } from "../lib/ai-stream";
+import { createCanvasPersistence } from "../lib/canvas-persistence";
 
 interface WorkCanvasProps {
   snap: BrowserSnapshot | null;
   activeSpaceId?: string;
+  activeProfileId: string;
 }
 
 const DEFAULTS = CANVAS_DEFAULTS;
@@ -113,6 +115,9 @@ function AiCardNode({ node }: { node: UiCanvasNode }) {
           unlistenRef.current = null;
         },
         onError: (message) => {
+          if (message.startsWith("Stream stopped without")) {
+            void invoke("cancel_ai_stream", { requestId }).catch(console.error);
+          }
           setMessages((prev) => [...prev, { role: "system", content: `Error: ${message}` }]);
           activeRequestRef.current = null;
           setIsStreaming(false);
@@ -204,7 +209,7 @@ function CodeNode({ node, onEdit }: { node: UiCanvasNode; onEdit?: (updates: Par
 
 /* ── WorkCanvas Main Component ───────────────────────────────── */
 
-export function WorkCanvas({ snap, activeSpaceId }: WorkCanvasProps) {
+export function WorkCanvas({ snap, activeSpaceId, activeProfileId }: WorkCanvasProps) {
   const spaceId = activeSpaceId || "space-personal";
   const [nodes, setNodes] = useState<UiCanvasNode[]>([]);
   const [edges, setEdges] = useState<UiCanvasEdge[]>([]);
@@ -224,23 +229,32 @@ export function WorkCanvas({ snap, activeSpaceId }: WorkCanvasProps) {
     nodesRef.current = nodes;
   }, [nodes]);
 
-  // Load canvas data on mount / space change
+  const [canvasError, setCanvasError] = useState("");
+  const persistenceRef = useRef<ReturnType<typeof createCanvasPersistence> | null>(null);
+
   useEffect(() => {
-    Promise.all([
-      invoke("list_canvas_nodes", { spaceId }).then((r) => setNodes(r as UiCanvasNode[])).catch(console.error),
-      invoke("list_canvas_edges", { spaceId }).then((r) => setEdges(r as UiCanvasEdge[])).catch(console.error),
-    ]);
+    let active = true;
+    const reload = async () => {
+      const [savedNodes, savedEdges] = await Promise.all([
+        invoke<UiCanvasNode[]>("list_canvas_nodes", { spaceId }),
+        invoke<UiCanvasEdge[]>("list_canvas_edges", { spaceId }),
+      ]);
+      return () => { if (active) { setNodes(savedNodes); setEdges(savedEdges); } };
+    };
+    const persist = createCanvasPersistence(reload, (message) => { if (active) setCanvasError(message); });
+    persistenceRef.current = persist;
+    reload().then((apply) => apply()).catch((error) => {
+      if (active) setCanvasError(`Could not load canvas: ${String(error)}`);
+    });
+    return () => { active = false; if (persistenceRef.current === persist) persistenceRef.current = null; };
   }, [spaceId]);
 
-  // Persist node on drag end / content edit
-  const persistNode = useCallback(async (node: UiCanvasNode) => {
-    try { await invoke("upsert_canvas_node", { node }); }
-    catch (error) { console.error("Failed to save canvas node:", error); }
+  const persistNode = useCallback((node: UiCanvasNode) => {
+    void persistenceRef.current?.("Saving canvas card", () => invoke("upsert_canvas_node", { node }));
   }, []);
 
-  const persistEdge = useCallback(async (edge: UiCanvasEdge) => {
-    try { await invoke("upsert_canvas_edge", { edge }); }
-    catch (error) { console.error("Failed to save canvas edge:", error); }
+  const persistEdge = useCallback((edge: UiCanvasEdge) => {
+    void persistenceRef.current?.("Saving canvas link", () => invoke("upsert_canvas_edge", { edge }));
   }, []);
 
   /* ── Mouse handlers for pan/zoom/drag/connect ─────────────── */
@@ -313,7 +327,7 @@ export function WorkCanvas({ snap, activeSpaceId }: WorkCanvasProps) {
       code: "Code Block",
     };
     const newNode: UiCanvasNode = {
-      id, profile_id: "default", space_id: spaceId, kind,
+      id, profile_id: activeProfileId, space_id: spaceId, kind,
       title: `${titleMap[kind]} ${nodes.length + 1}`,
       content: kind === "code" ? "// Write your code here" : "",
       url: null,
@@ -325,24 +339,24 @@ export function WorkCanvas({ snap, activeSpaceId }: WorkCanvasProps) {
     };
     setNodes((prev) => [...prev, newNode]);
     void persistNode(newNode);
-  }, [spaceId, nodes.length, panX, panY, zoom, persistNode]);
+  }, [spaceId, activeProfileId, nodes.length, panX, panY, zoom, persistNode]);
 
   const deleteNode = useCallback(async (id: string) => {
-    try { await invoke("delete_canvas_node", { spaceId, id }); }
-    catch (error) { console.error("Failed to delete canvas node:", error); return; }
-    setNodes((prev) => prev.filter((n) => n.id !== id));
-    setEdges((prev) => prev.filter((e) => e.source_id !== id && e.target_id !== id));
-  }, [spaceId]);
+    await persistenceRef.current?.("Deleting canvas card", () => invoke("delete_canvas_node", { spaceId, id, expectedProfileId: activeProfileId }), () => {
+      setNodes((prev) => prev.filter((n) => n.id !== id));
+      setEdges((prev) => prev.filter((e) => e.source_id !== id && e.target_id !== id));
+    });
+  }, [spaceId, activeProfileId]);
 
   const startConnect = useCallback((nodeId: string) => {
     if (connectingFrom === nodeId) { setConnectingFrom(null); return; }
     if (!connectingFrom) { setConnectingFrom(nodeId); return; }
     const eid = `edge-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const newEdge: UiCanvasEdge = { id: eid, profile_id: "default", space_id: spaceId, source_id: connectingFrom, target_id: nodeId, label: null };
+    const newEdge: UiCanvasEdge = { id: eid, profile_id: activeProfileId, space_id: spaceId, source_id: connectingFrom, target_id: nodeId, label: null };
     setEdges((prev) => [...prev, newEdge]);
     void persistEdge(newEdge);
     setConnectingFrom(null);
-  }, [connectingFrom, spaceId, persistEdge]);
+  }, [connectingFrom, spaceId, activeProfileId, persistEdge]);
 
   // Content edits are written through to SQLite, not just local state.
   const updateNodeContent = useCallback((id: string, updates: Partial<UiCanvasNode>) => {
@@ -367,7 +381,7 @@ export function WorkCanvas({ snap, activeSpaceId }: WorkCanvasProps) {
         const id = `node-ai-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`;
         const requestId = `research-${id}`;
         const newNode: UiCanvasNode = {
-          id, profile_id: "default", space_id: spaceId, kind: "ai-card",
+          id, profile_id: activeProfileId, space_id: spaceId, kind: "ai-card",
           title: prompts[i].role,
           content: JSON.stringify({ provider_id: "lmstudio", model: "", base_url_override: null, messages: [], page_context: goal }),
           url: null,
@@ -394,7 +408,7 @@ export function WorkCanvas({ snap, activeSpaceId }: WorkCanvasProps) {
       }, i * 500);
       pendingResearchTimers.current.add(timer);
     }
-  }, [snap, spaceId, panX, panY, zoom, persistNode]);
+  }, [snap, spaceId, activeProfileId, panX, panY, zoom, persistNode]);
 
   /* ── Zoom controls ────────────────────────────────────────── */
 
@@ -422,6 +436,12 @@ export function WorkCanvas({ snap, activeSpaceId }: WorkCanvasProps) {
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[var(--viewport-bg)]">
+      {canvasError && (
+        <div role="alert" className="absolute left-4 top-20 z-30 max-w-lg rounded-lg border border-rose-500/40 bg-slate-950 p-3 text-sm text-rose-200 shadow-lg">
+          <span>{canvasError}</span>
+          <button className="ml-3 underline" onClick={() => setCanvasError("")}>Dismiss</button>
+        </div>
+      )}
       {/* Canvas toolbar */}
       <div className="glass edge-light absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 overflow-x-auto px-3 py-2">
         <button onClick={() => addNode("web")} className="px-2.5 py-1 text-xs bg-white/5 hover:bg-white/10 rounded-lg transition-colors flex items-center gap-1" title="Web Card"><Globe size={14} /> Web</button>

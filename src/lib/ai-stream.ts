@@ -24,10 +24,12 @@ export async function listenAiStream(
   handlers: AiStreamHandlers,
 ): Promise<UnlistenFn> {
   let released = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const unlisteners: UnlistenFn[] = [];
   const release: UnlistenFn = () => {
     if (released) return;
     released = true;
+    if (timer !== undefined) clearTimeout(timer);
     for (const unlisten of unlisteners.splice(0)) unlisten();
   };
 
@@ -35,6 +37,14 @@ export async function listenAiStream(
     if (released) return;
     release();
     run?.();
+  };
+
+  // A lost terminal event or stalled provider must not leave the UI streaming forever.
+  const resetTimeout = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(() => finish(() => handlers.onError?.(
+      "Stream stopped without a completion event (or timed out). Please retry.",
+    )), 120_000);
   };
 
   // Record each successful registration independently. If a later one fails,
@@ -47,6 +57,7 @@ export async function listenAiStream(
   const results = await Promise.allSettled([
     register(listen<AiStreamChunkEvent>("ai-stream-chunk", (event) => {
       if (released || event.payload.request_id !== requestId) return;
+      resetTimeout();
       handlers.onChunk?.(event.payload.delta);
     })),
     register(listen<AiStreamDoneEvent>("ai-stream-done", (event) => {
@@ -63,5 +74,6 @@ export async function listenAiStream(
     release();
     throw failure.reason;
   }
+  if (!released) resetTimeout();
   return release;
 }

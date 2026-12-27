@@ -872,8 +872,8 @@ pub async fn stream_ai_chat(
                     }
                 }
             }
-            if !received_end && (!decoder.pending.is_empty() || !decoder.data.is_empty()) {
-                return StreamOutcome::Error("Incomplete SSE frame at end of stream".into());
+            if !received_end {
+                return StreamOutcome::Error("Stream ended without a completion event".into());
             }
             if truncated {
                 full_text.push_str("\n\n[response truncated]");
